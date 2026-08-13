@@ -30,12 +30,12 @@ runs:
         fi
 
     - name: Checkout repo
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7
       with:
         fetch-depth: 0
 
     - name: Cache pip packages
-      uses: actions/cache@v5
+      uses: actions/cache@v6
       with:
         path: ~/.cache/pip
         key: ${{ runner.os }}-pip-csvkit-v1
@@ -43,7 +43,7 @@ runs:
           ${{ runner.os }}-pip-
 
     - name: Cache npm global packages
-      uses: actions/cache@v5
+      uses: actions/cache@v6
       with:
         path: ~/.cache/npm
         key: ${{ runner.os }}-npm-csv2md-v1
@@ -54,51 +54,44 @@ runs:
       id: infisical-version
       shell: bash
       run: |
-        echo "🔍 Fetching latest valid Infisical CLI version..."
-        
-        # Fetch all releases (up to 30 most recent)
-        JSON=$(curl -s "https://api.github.com/repos/Infisical/cli/releases?per_page=100")
-        
-        # Check if we got a valid response
-        if [[ "$JSON" == "null" || -z "$JSON" || "$JSON" == "[]" ]]; then
-          echo "❌ Failed to fetch releases from GitHub API"
-          echo "Response: $JSON"
+        echo "🔧 Setting up Infisical apt repository..."
+        if ! curl -1sLf 'https://artifacts-cli.infisical.com/setup.deb.sh' | sudo -E bash; then
+          echo "❌ Failed to setup Infisical apt repository"
           echo "FETCH_FAILED=true" >> $GITHUB_ENV
           exit 1
         fi
-        
-        # Find the first release that matches our criteria:
-        # 1. Tag name starts with "v"
-        # 2. Tag name does not contain "-postgres"
-        # 3. Is not a prerelease
-        # 4. Is not a draft
-        TAG_NAME=$(echo "$JSON" | jq -r '
-          .[] | 
-          select(.draft == false) |
-          select(.prerelease == false) |
-          select(.tag_name | startswith("v")) |
-          select(.tag_name | contains("-postgres") | not) |
-          .tag_name |
-          select(. != null)' | head -n1)
-        
-        # Check if we found a valid tag
-        if [[ "$TAG_NAME" == "null" || -z "$TAG_NAME" ]]; then
-          echo "❌ No valid Infisical CLI release found"
-          echo "Available releases:"
-          echo "$JSON" | jq -r '.[] | select(.draft == false) | .tag_name' | head -10
+
+        echo "🔄 Updating apt package lists..."
+        sudo apt-get update -qq
+
+        echo "⬇️ Installing Infisical CLI..."
+        if ! sudo apt-get install -y infisical; then
+          echo "❌ Failed to install Infisical CLI"
           echo "FETCH_FAILED=true" >> $GITHUB_ENV
           exit 1
         fi
-        
-        # Extract version from tag (remove "v" prefix)
-        VERSION=$(echo "$TAG_NAME" | sed 's|v||')
-        echo "🔍 Found valid CLI version: $VERSION (tag: $TAG_NAME)"
+
+        echo "🔍 Fetching installed Infisical CLI version..."
+        VERSION=$(infisical --version 2>&1 | awk '{print $NF; exit}')
+        if [[ -z "$VERSION" ]]; then
+          VERSION=$(dpkg-query -W -f='${Version}' infisical 2>/dev/null)
+        fi
+        if [[ -z "$VERSION" ]]; then
+          echo "❌ Failed to get infisical version"
+          echo "FETCH_FAILED=true" >> $GITHUB_ENV
+          exit 1
+        fi
+
+        echo "✅ Found infisical version: $VERSION"
         echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-        echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
         echo "FETCH_FAILED=false" >> $GITHUB_ENV
 
+        mkdir -p .tools/infisical
+        cp "$(which infisical)" .tools/infisical/infisical
+        chmod +x .tools/infisical/infisical
+
     - name: Cache Infisical CLI
-      uses: actions/cache@v5
+      uses: actions/cache@v6
       id: infisical-cache
       if: env.FETCH_FAILED != 'true'
       with:
@@ -109,25 +102,15 @@ runs:
       if: env.FETCH_FAILED != 'true' && steps.infisical-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        VERSION=${{ steps.infisical-version.outputs.version }}
-        TAG_NAME=${{ steps.infisical-version.outputs.tag_name }}
-        ASSET="cli_${VERSION}_linux_amd64.tar.gz"
-        # URL encode the tag name for the download URL
-        ENCODED_TAG=$(echo "$TAG_NAME" | sed 's|/|%2F|g')
-        URL="https://github.com/Infisical/cli/releases/download/$ENCODED_TAG/$ASSET"
-
-        echo "⬇️ Downloading Infisical CLI $VERSION from $URL"
-        mkdir -p .tools/infisical
-        
-        # Download and verify
-        if ! curl -sL "$URL" | tar -xz -C .tools/infisical; then
-          echo "❌ Failed to download or extract Infisical CLI"
-          echo "❌ URL attempted: $URL"
-          echo "❌ Asset expected: $ASSET"
+        echo "⬇️ Installing Infisical CLI via apt..."
+        if ! sudo apt-get install -y infisical; then
+          echo "❌ Failed to install Infisical CLI via apt"
           echo "INSTALL_FAILED=true" >> $GITHUB_ENV
           exit 1
         fi
-        
+
+        mkdir -p .tools/infisical
+        cp "$(which infisical)" .tools/infisical/infisical
         chmod +x .tools/infisical/infisical
         echo "✅ Infisical CLI installed successfully"
         echo "INSTALL_FAILED=false" >> $GITHUB_ENV
@@ -201,14 +184,14 @@ runs:
         echo "secrets-leaked=$quantity" >> $GITHUB_OUTPUT
 
     - name: Upload artifacts secrets-result.log
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       if: always() && env.SCAN_RAN == 'true'
       with:
         name: report-log
         path: secrets-result.log
 
     - name: Upload artifacts secrets.csv
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       if: env.SECRETS_FOUND == 'true'
       id: secrets
       with:
@@ -216,49 +199,123 @@ runs:
         path: secrets.csv
 
     - name: Upload artifacts secrets-result.csv
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       if: env.SECRETS_FOUND == 'true'
       with:
         name: report-csv
         path: secrets-result.csv
 
     - name: Upload artifacts secrets-result.md
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       if: env.SECRETS_FOUND == 'true'
       with:
         name: report-md
         path: secrets-result.md
 
     - name: Upload artifacts fingerprint.txt
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       if: env.SECRETS_FOUND == 'true'
       with:
         name: fingerprint-txt
         path: fingerprint.txt
 
     - name: Read secrets-result.log
-      uses: guibranco/github-file-reader-action-v2@v2.2.910
+      uses: guibranco/github-file-reader-action-v2@v2.3.64
       if: always() && env.SCAN_RAN == 'true'
       id: log
       with:
         path: secrets-result.log
 
     - name: Read secrets-result.md
-      uses: guibranco/github-file-reader-action-v2@v2.2.910
+      uses: guibranco/github-file-reader-action-v2@v2.3.64
       if: env.SECRETS_FOUND == 'true'
       id: report
       with:
         path: secrets-result.md
 
     - name: Read fingerprint.txt
-      uses: guibranco/github-file-reader-action-v2@v2.2.910
+      uses: guibranco/github-file-reader-action-v2@v2.3.64
       if: env.SECRETS_FOUND == 'true'
       id: fingerprint
       with:
         path: fingerprint.txt
 
+    - name: Check if .infisicalignore exists
+      id: ignorefile
+      shell: bash
+      if: env.SECRETS_FOUND == 'true'
+      run: |
+        if [[ -f ".infisicalignore" ]]; then
+          echo "exists=true" >> $GITHUB_OUTPUT
+        else
+          echo "exists=false" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Prepare ignore file suggestion
+      id: ignore_suggestion
+      shell: bash
+      if: env.SECRETS_FOUND == 'true'
+      run: |
+        echo "Preparing suggestion block..."
+
+        if [[ "${{ steps.ignorefile.outputs.exists }}" == "true" ]]; then
+          echo "Appending fingerprints to existing .infisicalignore"
+          cat .infisicalignore > new-ignorefile.txt
+          echo "" >> new-ignorefile.txt
+          cat fingerprint.txt >> new-ignorefile.txt
+        else
+          echo "Creating new .infisicalignore"
+          cat fingerprint.txt > new-ignorefile.txt
+        fi
+
+        # Remove duplicates (optional improvement)
+        sort -u new-ignorefile.txt -o new-ignorefile.txt
+
+        echo "suggestion<<EOF" >> $GITHUB_OUTPUT
+        echo '```suggestion:.infisicalignore' >> $GITHUB_OUTPUT
+        cat new-ignorefile.txt >> $GITHUB_OUTPUT
+        echo '```' >> $GITHUB_OUTPUT
+        echo "EOF" >> $GITHUB_OUTPUT
+    
+    - name: Create review suggestion for .infisicalignore
+      uses: actions/github-script@v9
+      if: env.SECRETS_FOUND == 'true' && env.FORKED == 'false' && inputs.ADD_COMMENT == 'true'
+      with:
+        github-token: ${{ inputs.GH_TOKEN }}
+        script: |
+
+          const fs = require('fs');
+
+          const suggestion =
+            fs.readFileSync('new-ignorefile.txt', 'utf8');
+
+          const suggestionBlock =
+            "```suggestion:.infisicalignore\n" +
+            suggestion +
+            "\n```";
+
+          const pr = context.payload.pull_request;
+
+          if (!pr) {
+            core.info("Not a PR event — skipping review suggestion.");
+            return;
+          }
+
+          await github.rest.pulls.createReview({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            pull_number: pr.number,
+            event: "COMMENT",
+            body:
+              "### Suggested update for `.infisicalignore`\n\n" +
+              "Apply this suggestion to ignore detected fingerprints:\n\n" +
+              suggestionBlock
+          });
+
+          core.info("Review suggestion posted successfully.");    
+    
     - name: Update PR with comment (success)
-      uses: mshick/add-pr-comment@v2
+      uses: mshick/add-pr-comment@v3
       if: env.SCAN_RAN == 'true' && env.SECRETS_FOUND == 'false' && env.FORKED == 'false' && inputs.ADD_COMMENT == 'true'
       with:
         repo-token: ${{ inputs.GH_TOKEN }}
@@ -276,7 +333,7 @@ runs:
           </details>
 
     - name: Update PR with comment (failure - secrets found)
-      uses: mshick/add-pr-comment@v2
+      uses: mshick/add-pr-comment@v3
       if: env.SECRETS_FOUND == 'true' && env.FORKED == 'false' && inputs.ADD_COMMENT == 'true'
       with:
         repo-token: ${{ inputs.GH_TOKEN }}
@@ -325,7 +382,7 @@ runs:
           > If you want to ignore these leaked secrets, add the above **fingerprint** content to a file named `.infisicalignore` at the repository root level.
 
     - name: Update PR with comment (tool failure)
-      uses: mshick/add-pr-comment@v2
+      uses: mshick/add-pr-comment@v3
       if: (env.FETCH_FAILED == 'true' || env.INSTALL_FAILED == 'true' || env.SCAN_RAN == 'false') && env.FORKED == 'false' && inputs.ADD_COMMENT == 'true'
       with:
         repo-token: ${{ inputs.GH_TOKEN }}
@@ -350,7 +407,7 @@ runs:
           > This failure does **not** mean secrets were found - the scan simply couldn't run.
 
     - name: Update PR with comment (cancelled)
-      uses: mshick/add-pr-comment@v2
+      uses: mshick/add-pr-comment@v3
       if: cancelled() && env.FORKED == 'false' && inputs.ADD_COMMENT == 'true'
       with:
         repo-token: ${{ inputs.GH_TOKEN }}
